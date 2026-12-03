@@ -257,6 +257,22 @@ class TestPipelineSingleStockNotify(unittest.TestCase):
         pipeline.notifier.save_report_to_file.assert_not_called()
         pipeline.notifier.send.assert_not_called()
 
+    def test_single_stock_notification_survives_malformed_dashboard(self):
+        pipeline = self._build_batch_pipeline()
+        pipeline.notifier = notification_module.NotificationService()
+        result = _make_result("AAPL")
+        result.dashboard = ["unexpected-list"]
+
+        with (
+            patch.object(pipeline.notifier, "is_available", return_value=True),
+            patch.object(pipeline.notifier, "save_report_to_file") as save_report,
+            patch.object(pipeline.notifier, "send", return_value=True) as send,
+        ):
+            pipeline._send_single_stock_notification(result)
+
+        self.assertIn("AAPL", save_report.call_args.args[0])
+        self.assertIn("AAPL", send.call_args.args[0])
+
     def test_save_local_report_falls_back_when_notifier_save_fails(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)

@@ -1414,6 +1414,9 @@ def test_round4_malformed_dashboard_sections_stripped_and_render_safely() -> Non
                 assert "AAPL" in notif_svc.generate_wechat_dashboard([variant])
                 assert "AAPL" in notif_svc.generate_wechat_summary([variant])
                 assert "AAPL" in notif_svc.generate_brief_report([variant], report_date="2026-11-27")
+                assert "AAPL" in notif_svc.generate_aggregate_report(
+                    [variant], ReportType.BRIEF, report_date="2026-11-27"
+                )
                 assert "AAPL" in notif_svc.generate_single_stock_report(variant)
 
 

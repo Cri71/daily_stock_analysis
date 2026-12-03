@@ -806,7 +806,7 @@ class LongbridgeFetcher(BaseFetcher):
         try:
             quotes = ctx.quote([symbol])
             if not quotes:
-                logger.info("[Longbridge] quote(%s) 返回空结果", symbol)
+                logger.info("[Longbridge] quote(%s) returned no results", symbol)
                 return None
             q = quotes[0]
         except Exception as e:

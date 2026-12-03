@@ -4397,7 +4397,8 @@ class StockAnalysisPipeline:
                 local_report = report_content
                 if isinstance(self.notifier, NotificationService):
                     local_report = self.notifier.generate_dashboard_report([result], summary_only=False)
-                    if (result.dashboard or {}).get("computed_us_levels"):
+                    dashboard = result.dashboard
+                    if isinstance(dashboard, dict) and dashboard.get("computed_us_levels"):
                         report_content = self.notifier.generate_aggregate_report([result], report_type)
                 save_report = getattr(self.notifier, "save_report_to_file", None)
                 if callable(save_report):

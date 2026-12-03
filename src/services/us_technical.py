@@ -144,7 +144,10 @@ def lock_us_levels(result, levels):
 def format_us_levels(results, *, full):
     lines = []
     for result in results:
-        levels = (result.dashboard or {}).get("computed_us_levels")
+        dashboard = result.dashboard
+        if not isinstance(dashboard, dict):
+            continue
+        levels = dashboard.get("computed_us_levels")
         if not levels:
             continue
         basis = levels["basis_date"] or "不可用"
