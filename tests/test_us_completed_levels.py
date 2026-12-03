@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
-import requests
 
 from data_provider.realtime_types import RealtimeSource, UnifiedRealtimeQuote
 from src.analyzer import GeminiAnalyzer
@@ -162,10 +161,10 @@ class USCompletedLevelsTests(unittest.TestCase):
                 self.assertEqual(stop, levels["stop_loss"])
                 self.assertEqual(json.loads(raw)["dashboard"]["computed_us_levels"], levels)
                 post.assert_called_once()
-                payload = post.call_args.kwargs["json"]
+                wire = post.call_args.kwargs["data"]
+                payload = json.loads(wire)
                 summary = payload["message"]
                 full = local.read_text(encoding="utf-8")
-                wire = requests.Request("POST", post.call_args.args[0], json=payload).prepare().body
                 self.assertLessEqual(len(summary.encode("utf-8")), 4096)
                 self.assertLessEqual(len(wire), 8192)
                 shared = summary[summary.index("**LITE · USD"):].strip()

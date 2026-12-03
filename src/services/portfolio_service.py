@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from sqlalchemy.exc import IntegrityError
 
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
@@ -30,8 +33,8 @@ except Exception:  # pragma: no cover - optional dependency path
     yf = None
 
 EPS = 1e-8
-VALID_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw"}
-PARTIAL_VALUATION_MARKETS = {"jp", "kr", "tw"}
+VALID_MARKETS = {"cn", "hk", "us", "jp", "kr", "tw", "au"}
+PARTIAL_VALUATION_MARKETS = {"jp", "kr", "tw", "au"}
 VALID_COST_METHODS = {"fifo", "avg"}
 VALID_SIDES = {"buy", "sell"}
 VALID_CASH_DIRECTIONS = {"in", "out"}
@@ -183,6 +186,15 @@ class PortfolioService:
     # ------------------------------------------------------------------
     # Event writes
     # ------------------------------------------------------------------
+    def portfolio_write_session(self):
+        """Yield a write transaction the caller owns and must exit.
+
+        A batch import holds this across its conflict check and every insert, so
+        a concurrent writer (e.g. the Portfolio API) cannot interleave between
+        them: SQLite serializes writers at ``BEGIN IMMEDIATE``.
+        """
+        return self.repo.portfolio_write_session()
+
     def record_trade(
         self,
         *,
@@ -200,9 +212,89 @@ class PortfolioService:
         dedup_hash: Optional[str] = None,
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
+        with self.repo.portfolio_write_session() as session:
+            return self._record_trade_in_session(
+                session=session,
+                account_id=account_id,
+                symbol=symbol,
+                trade_date=trade_date,
+                side=side,
+                quantity=quantity,
+                price=price,
+                fee=fee,
+                tax=tax,
+                market=market,
+                currency=currency,
+                trade_uid=trade_uid,
+                dedup_hash=dedup_hash,
+                note=note,
+            )
+
+    def record_trade_in_session(
+        self,
+        *,
+        session: Any,
+        account_id: int,
+        symbol: str,
+        trade_date: date,
+        side: str,
+        quantity: float,
+        price: float,
+        fee: float = 0.0,
+        tax: float = 0.0,
+        market: Optional[str] = None,
+        currency: Optional[str] = None,
+        trade_uid: Optional[str] = None,
+        dedup_hash: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Insert one trade into an already-open write transaction.
+
+        The caller owns the transaction, so a batch commits atomically: a
+        concurrent writer cannot interleave between this insert and an earlier
+        read (e.g. the same-day conflict check) made through the same session.
+        """
+        return self._record_trade_in_session(
+            session=session,
+            account_id=account_id,
+            symbol=symbol,
+            trade_date=trade_date,
+            side=side,
+            quantity=quantity,
+            price=price,
+            fee=fee,
+            tax=tax,
+            market=market,
+            currency=currency,
+            trade_uid=trade_uid,
+            dedup_hash=dedup_hash,
+            note=note,
+        )
+
+    def _record_trade_in_session(
+        self,
+        *,
+        session: Any,
+        account_id: int,
+        symbol: str,
+        trade_date: date,
+        side: str,
+        quantity: float,
+        price: float,
+        fee: float = 0.0,
+        tax: float = 0.0,
+        market: Optional[str] = None,
+        currency: Optional[str] = None,
+        trade_uid: Optional[str] = None,
+        dedup_hash: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
         side_norm = (side or "").strip().lower()
         if side_norm not in VALID_SIDES:
             raise ValueError("side must be buy or sell")
+        for field, value in (("quantity", quantity), ("price", price), ("fee", fee), ("tax", tax)):
+            if not math.isfinite(value):
+                raise ValueError(f"{field} must be finite")
         if quantity <= 0 or price <= 0:
             raise ValueError("quantity and price must be > 0")
         if fee < 0 or tax < 0:
@@ -213,43 +305,42 @@ class PortfolioService:
         trade_uid_norm = (trade_uid or "").strip() or None
         dedup_hash_norm = (dedup_hash or "").strip() or None
         try:
-            with self.repo.portfolio_write_session() as session:
-                account = self._require_active_account_in_session(session=session, account_id=account_id)
-                market_norm = self._normalize_market(market or account.market)
-                currency_norm = self._normalize_currency(currency or self._default_currency_for_market(market_norm))
-                self._validate_trade_identity(
+            account = self._require_active_account_in_session(session=session, account_id=account_id)
+            market_norm = self._normalize_market(market or account.market)
+            currency_norm = self._normalize_currency(currency or self._default_currency_for_market(market_norm))
+            self._validate_trade_identity(
+                account_id=account_id,
+                trade_uid=trade_uid_norm,
+                dedup_hash=dedup_hash_norm,
+                session=session,
+            )
+            if side_norm == "sell":
+                self._validate_sell_quantity(
                     account_id=account_id,
-                    trade_uid=trade_uid_norm,
-                    dedup_hash=dedup_hash_norm,
-                    session=session,
-                    )
-                if side_norm == "sell":
-                    self._validate_sell_quantity(
-                        account_id=account_id,
-                        symbol=symbol,
-                        market=market_norm,
-                        currency=currency_norm,
-                        trade_date=trade_date,
-                        quantity=float(quantity),
-                        session=session,
-                    )
-                row = self.repo.add_trade_in_session(
-                    session=session,
-                    account_id=account_id,
-                    trade_uid=trade_uid_norm,
-                    symbol=symbol_norm,
+                    symbol=symbol,
                     market=market_norm,
                     currency=currency_norm,
                     trade_date=trade_date,
-                    side=side_norm,
                     quantity=float(quantity),
-                    price=float(price),
-                    fee=float(fee),
-                    tax=float(tax),
-                    note=(note or "").strip() or None,
-                    dedup_hash=dedup_hash_norm,
+                    session=session,
                 )
-                return {"id": int(row.id)}
+            row = self.repo.add_trade_in_session(
+                session=session,
+                account_id=account_id,
+                trade_uid=trade_uid_norm,
+                symbol=symbol_norm,
+                market=market_norm,
+                currency=currency_norm,
+                trade_date=trade_date,
+                side=side_norm,
+                quantity=float(quantity),
+                price=float(price),
+                fee=float(fee),
+                tax=float(tax),
+                note=(note or "").strip() or None,
+                dedup_hash=dedup_hash_norm,
+            )
+            return {"id": int(row.id)}
         except (DuplicateTradeUidError, DuplicateTradeDedupHashError) as exc:
             raise PortfolioConflictError(str(exc)) from exc
 
@@ -262,25 +353,51 @@ class PortfolioService:
         amount: float,
         currency: Optional[str] = None,
         note: Optional[str] = None,
+        source_uid: Optional[str] = None,
     ) -> Dict[str, Any]:
         direction_norm = (direction or "").strip().lower()
         if direction_norm not in VALID_CASH_DIRECTIONS:
             raise ValueError("direction must be in or out")
+        if not math.isfinite(amount):
+            raise ValueError("amount must be finite")
         if amount <= 0:
             raise ValueError("amount must be > 0")
-        with self.repo.portfolio_write_session() as session:
-            account = self._require_active_account_in_session(session=session, account_id=account_id)
-            currency_norm = self._normalize_currency(currency or account.base_currency)
-            row = self.repo.add_cash_ledger_in_session(
-                session=session,
-                account_id=account_id,
-                event_date=event_date,
-                direction=direction_norm,
-                amount=float(amount),
-                currency=currency_norm,
-                note=(note or "").strip() or None,
-            )
-            return {"id": int(row.id)}
+        source_uid_norm = (source_uid or "").strip() or None
+        try:
+            with self.repo.portfolio_write_session() as session:
+                account = self._require_active_account_in_session(session=session, account_id=account_id)
+                if source_uid_norm and self.repo.has_cash_source_uid_in_session(
+                    session=session, account_id=account_id, source_uid=source_uid_norm
+                ):
+                    raise PortfolioConflictError(
+                        f"Duplicate cash source_uid for account_id={account_id}: {source_uid_norm}"
+                    )
+                currency_norm = self._normalize_currency(currency or account.base_currency)
+                row = self.repo.add_cash_ledger_in_session(
+                    session=session,
+                    account_id=account_id,
+                    event_date=event_date,
+                    direction=direction_norm,
+                    amount=float(amount),
+                    currency=currency_norm,
+                    note=(note or "").strip() or None,
+                    source_uid=source_uid_norm,
+                )
+                return {"id": int(row.id)}
+        except IntegrityError as exc:
+            # The partial UNIQUE index on (account_id, source_uid) is the
+            # authoritative guard: a concurrent sync can pass the pre-insert
+            # check and then collide at flush/commit time. Only that collision may
+            # be reported as a duplicate — unrelated integrity failures (FK/NOT
+            # NULL/CHECK from the same block) must surface unchanged.
+            err_text = str(getattr(exc, "orig", exc)).lower()
+            if source_uid_norm and (
+                "ix_portfolio_cash_source_uid" in err_text or "unique" in err_text
+            ):
+                raise PortfolioConflictError(
+                    f"Duplicate cash source_uid for account_id={account_id}: {source_uid_norm}"
+                ) from exc
+            raise
 
     def record_corporate_action(
         self,
@@ -298,6 +415,10 @@ class PortfolioService:
         action_type_norm = (action_type or "").strip().lower()
         if action_type_norm not in VALID_CORPORATE_ACTIONS:
             raise ValueError("action_type must be cash_dividend or split_adjustment")
+
+        for field, value in (("cash_dividend_per_share", cash_dividend_per_share), ("split_ratio", split_ratio)):
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"{field} must be finite")
 
         if action_type_norm == "cash_dividend":
             if cash_dividend_per_share is None or cash_dividend_per_share < 0:
@@ -1636,6 +1757,75 @@ class PortfolioService:
             return self.repo.has_trade_uid(account_id, trade_uid)
         return self.repo.has_trade_uid_in_session(session=session, account_id=account_id, trade_uid=trade_uid)
 
+    def has_trade_uid(self, *, account_id: int, trade_uid: str) -> bool:
+        """Public idempotency probe used by broker imports before writing."""
+        if not trade_uid:
+            return False
+        return self._has_trade_uid(account_id=account_id, trade_uid=trade_uid)
+
+    def has_trade_uid_in_session(self, *, session: Any, account_id: int, trade_uid: str) -> bool:
+        """Session-scoped idempotency probe for atomic batch imports."""
+        if not trade_uid:
+            return False
+        return self.repo.has_trade_uid_in_session(session=session, account_id=account_id, trade_uid=trade_uid)
+
+    def find_same_day_trade_conflicts(
+        self,
+        *,
+        account_id: int,
+        wanted: Iterable[Tuple[str, date]],
+    ) -> List[Tuple[str, date]]:
+        """Return ``(symbol, date)`` pairs that already hold ledger trades.
+
+        The ledger replays by ``(trade_date, id)``, so a symbol's same-day rows
+        that already exist cannot be interleaved with new ones in execution-time
+        order — the stored ids decide. Broker imports use this to refuse the
+        ambiguous case instead of silently producing a wrong FIFO order.
+        """
+        pairs, dates = self._same_day_wanted(wanted)
+        if not pairs:
+            return []
+        rows = self.repo.list_trades(account_id, max(dates))
+        return self._same_day_conflicts(rows, pairs, dates)
+
+    def find_same_day_trade_conflicts_in_session(
+        self,
+        *,
+        session: Any,
+        account_id: int,
+        wanted: Iterable[Tuple[str, date]],
+    ) -> List[Tuple[str, date]]:
+        """Session-scoped variant of :meth:`find_same_day_trade_conflicts`.
+
+        Reads through the same transaction as the subsequent inserts, so the
+        check and the batch share one snapshot and cannot be raced by a
+        concurrent writer.
+        """
+        pairs, dates = self._same_day_wanted(wanted)
+        if not pairs:
+            return []
+        rows = self.repo.list_trades_in_session(session=session, account_id=account_id, as_of=max(dates))
+        return self._same_day_conflicts(rows, pairs, dates)
+
+    @staticmethod
+    def _same_day_wanted(wanted: Iterable[Tuple[str, date]]) -> Tuple[Set[Tuple[str, date]], Set[date]]:
+        pairs = {
+            (str(symbol or "").strip().upper(), day)
+            for symbol, day in wanted
+            if symbol and day
+        }
+        return pairs, {day for _, day in pairs}
+
+    @staticmethod
+    def _same_day_conflicts(rows: Iterable[Any], pairs: Set[Tuple[str, date]], dates: Set[date]) -> List[Tuple[str, date]]:
+        conflicts = {
+            (str(row.symbol or "").strip().upper(), row.trade_date)
+            for row in rows
+            if row.trade_date in dates
+            and (str(row.symbol or "").strip().upper(), row.trade_date) in pairs
+        }
+        return sorted(conflicts)
+
     def _has_trade_dedup_hash(
         self,
         *,
@@ -1727,7 +1917,7 @@ class PortfolioService:
     def _normalize_market(value: str) -> str:
         market = (value or "").strip().lower()
         if market not in VALID_MARKETS:
-            raise ValueError("market must be one of: cn, hk, us, jp, kr, tw")
+            raise ValueError("market must be one of: cn, hk, us, jp, kr, tw, au")
         return market
 
     @staticmethod
@@ -1746,6 +1936,8 @@ class PortfolioService:
 
     @staticmethod
     def _default_currency_for_market(market: str) -> str:
+        if market == "au":
+            return "AUD"
         if market == "hk":
             return "HKD"
         if market == "us":

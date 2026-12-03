@@ -18,13 +18,14 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Optional, Dict, Any, List
+from typing import Any, Dict, List, Optional
 from enum import Enum
 
 import pandas as pd
 import numpy as np
 
 from src.config import get_config
+from src.utils.rsi import wilder_rsi
 from src.schemas.decision_scale import signal_key_for_score
 
 logger = logging.getLogger(__name__)
@@ -132,9 +133,10 @@ class TrendAnalysisResult:
     signal_score: int = 0            # 综合评分 0-100
     signal_reasons: List[str] = field(default_factory=list)
     risk_factors: List[str] = field(default_factory=list)
-    
+    quant_factors: Optional[Dict[str, Any]] = None
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload: Dict[str, Any] = {
             'code': self.code,
             'trend_status': self.trend_status.value,
             'ma_alignment': self.ma_alignment,
@@ -169,6 +171,9 @@ class TrendAnalysisResult:
             'rsi_status': self.rsi_status.value,
             'rsi_signal': self.rsi_signal,
         }
+        if self.quant_factors is not None:
+            payload['quant_factors'] = self.quant_factors
+        return payload
 
 
 class StockTrendAnalyzer:
@@ -219,7 +224,7 @@ class StockTrendAnalyzer:
         result = TrendAnalysisResult(code=code)
         
         if df is None or df.empty or len(df) < 20:
-            logger.warning(f"{code} 数据不足，无法进行趋势分析")
+            logger.warning(f"{code} insufficient data for trend analysis")
             result.risk_factors.append("数据不足，无法完成分析")
             return result
         
@@ -261,6 +266,16 @@ class StockTrendAnalyzer:
 
         # 7. 生成买入信号
         self._generate_signal(result)
+
+        # 8. 补充多因子量化指标（不改变既有 signal_score）
+        try:
+            from src.quant_factors import compute_quant_factors
+
+            qf = compute_quant_factors(df, code)
+            if qf.sufficient_data:
+                result.quant_factors = qf.to_dict()
+        except Exception as e:
+            logger.warning(f"{code} quant factor computation failed: {e}")
 
         return result
     
@@ -306,30 +321,16 @@ class StockTrendAnalyzer:
         计算 RSI 指标（Wilder's EMA / SMMA 口径）
 
         公式：
-        - avg_gain / avg_loss 使用 ewm(alpha=1/period, adjust=False)
+        - avg_gain / avg_loss 以前 period 个涨跌幅的简单均值起算，再按 Wilder 递推（与 TA-Lib 一致）
         - RS = avg_gain / avg_loss
         - RSI = 100 - (100 / (1 + RS))
         """
         df = df.copy()
 
         for period in [self.RSI_SHORT, self.RSI_MID, self.RSI_LONG]:
-            # 计算价格变化
-            delta = df['close'].diff()
-
-            # 分离上涨和下跌
-            gain = delta.where(delta > 0, 0)
-            loss = -delta.where(delta < 0, 0)
-
-            # 使用 Wilder's EMA / SMMA 口径，与常见 RSI 图表工具保持一致。
-            avg_gain = gain.ewm(alpha=1 / period, adjust=False).mean()
-            avg_loss = loss.ewm(alpha=1 / period, adjust=False).mean()
-
-            # 计算 RS 和 RSI
-            rs = avg_gain / avg_loss
-            rsi = 100 - (100 / (1 + rs))
-
-            # 填充 NaN 值
-            rsi = rsi.fillna(50)  # 默认中性值
+            # 与选股、告警共用同一 Wilder RSI（src/utils/rsi.py），口径一致；
+            # 预热期与无波动时为中性值 50。
+            rsi = wilder_rsi(df['close'], period)
 
             # 添加到 DataFrame
             col_name = f'RSI_{period}'
@@ -795,15 +796,24 @@ class StockTrendAnalyzer:
             f"   综合评分: {result.signal_score}/100",
         ]
 
+        if result.quant_factors:
+            from src.quant_factors import format_quant_factors_summary
+
+            qf_summary = format_quant_factors_summary(result.quant_factors)
+            if qf_summary:
+                lines.append("")
+                lines.append("📐 量化多因子指标:")
+                lines.append(qf_summary)
+
         if result.signal_reasons:
-            lines.append(f"")
-            lines.append(f"✅ 买入理由:")
+            lines.append("")
+            lines.append("✅ 买入理由:")
             for reason in result.signal_reasons:
                 lines.append(f"   {reason}")
 
         if result.risk_factors:
-            lines.append(f"")
-            lines.append(f"⚠️ 风险因素:")
+            lines.append("")
+            lines.append("⚠️ 风险因素:")
             for risk in result.risk_factors:
                 lines.append(f"   {risk}")
 
