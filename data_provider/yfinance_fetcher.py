@@ -599,7 +599,7 @@ class YfinanceFetcher(BaseFetcher):
         被限流时，至少能为 Web UI 提供可用价格；若可获取到昨收价，则同时提供涨跌幅等衍生指标。
         """
         symbol = stock_code.strip().upper()
-        stooq_symbol = f"{symbol.lower()}.us"
+        stooq_symbol = f"{symbol.lower().removesuffix('.us')}.us"
         url = f"https://stooq.com/q/l/?s={stooq_symbol}"
         request = Request(
             url,

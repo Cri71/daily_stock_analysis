@@ -1517,6 +1517,7 @@ PUSHOVER_API_TOKEN=your_api_token
 - 美股历史数据与实时行情均统一使用 YFinance，以避免 akshare 美股复权异常导致的技术指标错误
 
 ### Longbridge（长桥）
+- 可继续在 `STOCK_LIST` 使用 `BRKA` 或 `BRKB`。例如 `BRKB` 在长桥请求中使用 `BRK.B.US`，在 YFinance 请求中使用 `BRK-B`，数据库仍使用配置中的代码。
 - 美股/港股数据兜底，补充 YFinance 缺失的量比、换手率、PE 等字段
 - 新接入推荐使用 Longbridge 官方 OAuth 2.0：client_id 优先使用 `LONGBRIDGE_OAUTH_CLIENT_ID`，留空且没有 Legacy Access Token 时兼容使用 `LONGBRIDGE_APP_KEY`；先在可交互环境执行 `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` 生成 SDK token 缓存
 - GitHub Actions / Docker 等 headless 环境不能在分析任务里等待浏览器授权；可将本机 `~/.longbridge/openapi/tokens/<client_id>` 文件 base64 后配置为 `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`

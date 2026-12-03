@@ -17,6 +17,7 @@ from typing import Optional
 # 美股代码正则：1-5 个大写字母，可选 .X 后缀（如 BRK.B）
 _US_STOCK_PATTERN = re.compile(r'^[A-Z]{1,5}(\.[A-Z])?$')
 _US_HYPHEN_PATTERN = re.compile(r"([A-Z]{1,5})-([A-Z]{1,2})")
+_US_SHARE_CLASS_ALIASES = {'BRKA': 'BRK.A', 'BRKB': 'BRK.B'}
 
 
 # 用户输入 -> (Yahoo Finance 符号, 中文名称)
@@ -74,11 +75,21 @@ def normalize_us_hyphen_symbol(code: str) -> Optional[str]:
     return f"{base}.{suffix}" if len(suffix) == 1 else symbol
 
 
+def get_us_stock_ticker(code: str) -> Optional[str]:
+    """Return the provider ticker without changing the stored code."""
+    ticker = (code or "").strip().upper().removesuffix(".US")
+    if ticker in US_INDEX_MAPPING:
+        return None
+    if _US_STOCK_PATTERN.fullmatch(ticker):
+        return _US_SHARE_CLASS_ALIASES.get(ticker, ticker)
+    return normalize_us_hyphen_symbol(ticker)
+
+
 def is_us_stock_code(code: str) -> bool:
     """
     判断代码是否为美股股票符号（排除美股指数）。
 
-    支持 BRK.B 等点号格式和 BAC-PL 等 Yahoo 连字符格式。
+    支持 BRK.B 等点号格式、BAC-PL 等 Yahoo 连字符格式及 .US 后缀。
     美股指数（SPX、DJI 等）明确排除。
 
     Args:
@@ -99,18 +110,13 @@ def is_us_stock_code(code: str) -> bool:
         >>> is_us_stock_code('600519')
         False
     """
-    normalized = (code or '').strip().upper()
-    # 美股指数不是股票
-    if normalized in US_INDEX_MAPPING:
-        return False
-    return bool(_US_STOCK_PATTERN.fullmatch(normalized) or normalize_us_hyphen_symbol(normalized))
+    return get_us_stock_ticker(code) is not None
 
 
 def get_us_stock_yf_symbol(code: str) -> Optional[str]:
     """Convert an internal US stock code to Yahoo's symbol format."""
-    if is_us_stock_code(code):
-        return code.strip().upper().replace(".", "-")
-    return None
+    ticker = get_us_stock_ticker(code)
+    return ticker.replace(".", "-") if ticker is not None else None
 
 
 def get_us_index_yf_symbol(code: str) -> tuple:

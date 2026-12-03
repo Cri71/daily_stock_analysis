@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > Release notes are generated from merged PRs and archived here by version. For the published notes, see [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases).
 
 ## [Unreleased]
+- [修复] 长桥和 YFinance 按各自格式请求美股股份类别行情，兼容既有 `BRKA`、`BRKB` 配置及历史记录。
 - [改进] 美股日报和通知摘要统一展示支撑、压力与条件止损相对基准收盘的百分比及 ATR 倍数，区分区间内与区间缺失。
 - [修复] 美股技术分析与模型上下文共用已完成常规日线，缺样本时 MA60 标为不可用。
 - [改进] 美股报告输出程序计算的 Wilder ATR14、摆动区域和条件止损，并分开显示长桥报价、成交密集价档和统计日期。移动均线、价区和止损的发布字段以程序结果为准。

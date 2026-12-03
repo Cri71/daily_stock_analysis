@@ -1378,6 +1378,7 @@ System defaults to AkShare (free), also supports other data sources:
 - US stock historical and real-time data both use YFinance exclusively to avoid technical indicator errors from akshare's US stock adjustment issues
 
 ### Longbridge
+- Existing `STOCK_LIST` entries such as `BRKA` and `BRKB` still work. For example, `BRKB` uses `BRK.B.US` in Longbridge requests and `BRK-B` in YFinance requests. The database keeps the configured code.
 - Optional fallback for US/HK stocks, mainly used to supplement fields that YFinance may miss
 - New integrations should use Longbridge OAuth 2.0: the client id is read from `LONGBRIDGE_OAUTH_CLIENT_ID`, or from `LONGBRIDGE_APP_KEY` when no Legacy Access Token is configured; run `python scripts/generate_longbridge_oauth_token.py --client-id <client_id>` once on an interactive machine to generate the SDK token cache
 - For GitHub Actions / Docker headless runs, base64 the local `~/.longbridge/openapi/tokens/<client_id>` file and store it as `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64`

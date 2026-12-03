@@ -36,7 +36,7 @@ import pandas as pd
 
 from .base import BaseFetcher, STANDARD_COLUMNS
 from .realtime_types import UnifiedRealtimeQuote, RealtimeSource, safe_float
-from .us_index_mapping import is_us_stock_code, is_us_index_code
+from .us_index_mapping import get_us_stock_ticker, is_us_stock_code, is_us_index_code
 
 logger = logging.getLogger(__name__)
 
@@ -398,12 +398,16 @@ def _to_longbridge_symbol(stock_code: str) -> Optional[str]:
     code = stock_code.strip()
     upper = code.upper()
 
+    ticker = get_us_stock_ticker(code)
+    if ticker is not None:
+        return f"{ticker}.US"
+
     if upper.endswith(".US"):
         return upper
     if upper.endswith(".HK"):
         return upper
 
-    if _is_us_code(code):
+    if is_us_index_code(code):
         return f"{upper}.US"
 
     if _is_hk_code(code):
@@ -802,6 +806,7 @@ class LongbridgeFetcher(BaseFetcher):
         try:
             quotes = ctx.quote([symbol])
             if not quotes:
+                logger.info("[Longbridge] quote(%s) 返回空结果", symbol)
                 return None
             q = quotes[0]
         except Exception as e:
